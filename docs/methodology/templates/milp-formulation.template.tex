@@ -132,13 +132,43 @@ Constraints~\eqref{eq:<slug>-<name3>} <explanation>.
 % immediately followed by a paragraph "Constraints~\eqref{...} ...".
 
 % --- Variable domains (single block) ---------------------------------
+% IMPLIED UPPER BOUNDS BELONG HERE, NOT ONLY IN THE P6 CODE.
+% Integer/continuous variables that existing constraints already bound from
+% above should carry that bound explicitly in this block (the <UB> line below).
+% Three rules:
+%   * Only bounds that are PROVABLY IMPLIED by constraints already in the model
+%     may be written here: every feasible solution of the model without them is
+%     feasible with them, so the optimum is unchanged. A bound you cannot prove
+%     is a heuristic restriction and does NOT belong in the formulation.
+%   * State WHY in the paragraph after the block: which constraint implies each
+%     bound (cite its \eqref), that the optimum is unchanged, and what the bound
+%     buys (a tighter LP relaxation; bounded integers in an exported model file).
+%   * Write them here whenever the model may be handed to a backend AS A FILE
+%     (MPS/LP export to a remote or third-party solver): an unbounded integer is
+%     exported with a pseudo-infinite bound (e.g. 10^20) that several readers
+%     reject. If the bound lives only in the P6 implementation, the two layers
+%     disagree and a reader of the model cannot tell why the code bounds a
+%     variable the formulation leaves free -- that is P5<->P6 drift, and the fix
+%     is to state it here, not to document the divergence.
 \begin{align}
   & <x>_{<i>}     \in \{0,1\}            \hspace{10mm} \forall\, <i> \in \mathcal{<SET1>} \label{eq:<slug>-dom-x} \\
   & <x2>_{<i><j>} \in \{0,1\}            \hspace{10mm} \forall\, <i>,\, <j> \label{eq:<slug>-dom-x2} \\
+  & <z>_{<i>} \in \mathbb{Z},\quad 0 \le <z>_{<i>} \le <UB>_{<i>}
+                                         \hspace{10mm} \forall\, <i> \in \mathcal{<SET1>} \label{eq:<slug>-dom-z} \\
   & <y>_{<i>}     \ge 0                  \hspace{10mm} \forall\, <i> \in \mathcal{<SET1>} \label{eq:<slug>-dom-y}
 \end{align}
 Constraints~\eqref{eq:<slug>-dom-x}--\eqref{eq:<slug>-dom-y} are the variable
 domains.
+
+% OPTIONAL paragraph -- include it whenever the domain block carries an implied
+% bound; delete it when every bound is a primitive domain declaration.
+The upper bound in~\eqref{eq:<slug>-dom-z} is \emph{implied}, not a new
+restriction: $<z>_{<i>} \le <UB>_{<i>}$ already follows
+from~\eqref{eq:<slug>-<name1>}, so every feasible solution of the model without
+it is feasible with it and the optimum is unchanged. It is stated explicitly
+because it tightens the LP relaxation and keeps the <integer/continuous>
+variables bounded, which matters when the model is exported to a file for a
+<solver backend> that rejects pseudo-infinite bounds.
 
 % --- OPTIONAL scaffolding section -------------------------------------
 % Include this section only if there are modeling caveats worth recording:

@@ -23,6 +23,22 @@ Key patterns this template encodes (keep them; they are the point):
   * REPRODUCIBILITY    — per run stamp: seed (in the stem/config), full config,
                          objective, status, runtime, feasibility + violations,
                          timestamp, git commit (+dirty), host, library versions.
+  * SIZE GUARD         — per-EXPERIMENT (not global): skip a method on instances
+                         it cannot handle, recording status="skipped_<reason>".
+                         Different backends give up at very different sizes, so
+                         the threshold belongs in the experiment's config.
+  * AVAILABILITY PROBE — a method that needs something external (a licence, a
+                         remote service, an optional package) is probed ONCE per
+                         battery; when absent its runs are a single clean
+                         "skipped_<reason>" status, not a wall of errors.
+  * LEDGER = PROGRESS   — because every run is persisted the moment it finishes,
+                         the ledger doubles as the progress state of a long
+                         study: no checkpoint file is needed. The resumable,
+                         time-boxed driver built on that is the companion
+                         template `experiment-batch-runner.template.py`.
+
+Downstream: the measured results document is GENERATED from the ledger (never
+hand-written) — see the protocol template's "Results document" section.
 
 Naming: instances are keyed by a deterministic `stem` (seed-first, so a partial
 battery still gives an early cross-size read). Experiments are keyed by a unique
@@ -43,6 +59,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 # Allow running the file directly (not only as a module).
@@ -91,16 +108,72 @@ def build_benchmark() -> list[tuple[str, dict]]:
 # The solution_dict MUST match the P3 solution schema. Register the reference
 # method (baseline) and each heuristic. New methods (P8) just add a key here.
 # ---------------------------------------------------------------------
-def _solve_baseline(instance: dict, config: dict):
-    # <PLACEHOLDER> — call the exact/reference solver (e.g. the P6 MILP). Return
-    # (solution_dict, status). Read tuning knobs (time limit, gap, ...) from config.
+def _solve_exact(instance: dict, config: dict, solver: str):
+    """Shared driver for EVERY backend of the SAME reference formulation.
+
+    When the P6 model gained a second backend (`solve_instance(solver=...)`),
+    register it here as another METHODS entry through this ONE driver — never
+    as a forked copy, or the two "methods" would quietly stop being the same
+    model and the comparison would be meaningless.
+
+    SIZE GUARD, read from the EXPERIMENT's config (not a module constant):
+    skip instances the backend cannot handle, returning (None, "skipped_<why>")
+    so the battery stays safe end-to-end and the skip is visible in the ledger.
+    The threshold lives in the config (not a module constant) because different
+    METHODS legitimately give up at different sizes; document each threshold and
+    its rationale in the protocol doc.
+
+    WARNING — two backends of the SAME formulation that are compared head to
+    head MUST use the SAME threshold. If they differ, each is measured on a
+    different subset of the benchmark and the comparison is silently invalid
+    (this is easy to miss: both batteries look complete). Set the common guard
+    to what the most restrictive backend can honour.
+    """
+    if <SIZE_PROXY(instance)> > config.get("<SIZE_GUARD_KEY>", <DEFAULT_THRESHOLD>):
+        return None, "skipped_large"
     sol = <MODEL_MODULE>.solve_instance(
         instance,
         time_limit=config.get("time_limit", <DEFAULT_TIME_LIMIT>),
+        solver=solver,
         # <PLACEHOLDER: other knobs, e.g. mip_gap>
     )
     status = sol.pop("_solver_status", "unknown")
     return sol, status
+
+
+def _solve_baseline(instance: dict, config: dict):
+    return _solve_exact(instance, config, "<SOLVER_A>")
+
+
+# --- OPTIONAL second backend needing something external ----------------------
+@lru_cache(maxsize=1)
+def _<backend_b>_available() -> bool:
+    """Probed ONCE per battery, not per run.
+
+    Without this, every run of a method whose licence / optional package /
+    remote service is missing raises, and the battery becomes a wall of
+    identical errors; this turns it into ONE clean "skipped" status.
+    Catch broadly — missing package, bad config and no network must all read
+    as "unavailable", never as a result.
+    """
+    try:
+        # <PLACEHOLDER: cheapest possible probe, e.g. import the plugin and ask
+        # the solver factory whether it is available / ping the service.>
+        return <PROBE_EXPRESSION>
+    except Exception:  # noqa: BLE001 - package missing, bad config, no network
+        return False
+
+
+def _solve_<backend_b>(instance: dict, config: dict):
+    """Same formulation as `_solve_baseline`, solved by <BACKEND B>.
+
+    If the backend is HEURISTIC (no optimality proof, no dual bound), say so
+    here: a run reporting "time limit reached" WITH a feasible solution is the
+    normal successful outcome, not a failure.
+    """
+    if not _<backend_b>_available():
+        return None, "skipped_<reason>"      # e.g. "skipped_no_server"
+    return _solve_exact(instance, config, "<SOLVER_B>")
 
 
 # Example heuristic method (from P8):
@@ -109,7 +182,8 @@ def _solve_baseline(instance: dict, config: dict):
 #     return sol, "heuristic"
 
 METHODS = {
-    "<BASELINE_METHOD>": _solve_baseline,   # e.g. "milp"
+    "<BASELINE_METHOD>": _solve_baseline,            # e.g. "milp"
+    # "<BASELINE_METHOD>:<backend_b>": _solve_<backend_b>,
     # "heuristic:ig": _solve_heuristic_ig,
 }
 
@@ -121,8 +195,28 @@ METHODS = {
 # label must equal `baseline_label` in compare().
 # ---------------------------------------------------------------------
 _BASE = {<SHARED_CONFIG_DEFAULTS>}           # e.g. {"time_limit": 60, "mip_gap": 0.0}
+# A second backend of the same formulation overrides ONLY what genuinely
+# differs. Keep BOTH the wall-clock budget AND the size guard identical to the
+# baseline's: the budget so the comparison is like-for-like, the guard so both
+# backends are measured on the SAME subset of the benchmark. Record in a comment
+# what fixes the shared threshold (a measured limit, an upload/memory ceiling,
+# ...) and when it should be revisited. Only a genuinely different METHOD (a
+# heuristic vs the exact model) may carry a different guard.
+#
+# A THRESHOLD JUSTIFIED BY AN EXTRAPOLATION IS A HYPOTHESIS, NOT A LIMIT.
+# "the next size would be ~<N> MB per upload" or "this run took <T> s, so bigger
+# ones are hopeless" are guesses: an infrastructure problem (an outage, a proxy
+# rejecting requests, a throttled link) masquerades convincingly as a size
+# ceiling, and one slow run during it looks like evidence. Before a guessed
+# ceiling becomes the stated reason for a guard, MEASURE at the size in
+# question on a healthy system — and if the measurement contradicts the guess,
+# correct the record instead of dropping it quietly.
+_<BACKEND_B>_BASE = {**_BASE}  # same budget, same <SIZE_GUARD_KEY> as _BASE
 EXPERIMENTS = [
     {"label": "<BASELINE_LABEL>", "method": "<BASELINE_METHOD>", "config": {**_BASE}},
+    # --- same formulation, other backend ---
+    # {"label": "<backend_b>_v1", "method": "<BASELINE_METHOD>:<backend_b>",
+    #  "config": {**_<BACKEND_B>_BASE}},
     # --- P8 heuristics register here, e.g. ---
     # {"label": "ig_v1", "method": "heuristic:ig",
     #  "config": {**_BASE, "iterations": 200, "seed": 1}},
@@ -159,12 +253,26 @@ def _env() -> dict:
         "platform": platform.platform(),
         # <PLACEHOLDER: stamp the solver / key libraries your methods depend on>
         # e.g. "pyomo": ver("Pyomo"), "gurobipy": ver("gurobipy"),
+        # Stamp EVERY backend a method can use, including optional ones — `ver`
+        # already degrades to "n/a" when the package is absent, and the stamp
+        # is what later tells which backend version produced a ledger row.
     }
 
 
 # ---------------------------------------------------------------------
 # One run: solve -> COMPLIANCE GATE (P3 checker) -> persist (JSON + CSV row).
 # A failed run must NEVER abort the battery: catch, record status="error".
+#
+# NO-INCUMBENT SIGNATURE: a method that found nothing within the budget returns
+# an EMPTY solution (objective None), which still goes through the gate and so
+# is recorded as a violation of the most basic requirement (typically rq01) with
+# an empty objective. That is "no incumbent", NOT a wrong answer — document the
+# signature in the protocol doc and count those rows separately from genuine
+# infeasibilities when reporting coverage.
+#
+# Persisting here, inside run_one, is also what makes a long study resumable:
+# the ledger is written per run, so it is the progress state (see the batch
+# runner template). Never buffer rows until the end of a battery.
 # ---------------------------------------------------------------------
 def run_one(stem: str, instance: dict, exp: dict, git: str, env: dict) -> dict:
     label, method, config = exp["label"], exp["method"], exp["config"]

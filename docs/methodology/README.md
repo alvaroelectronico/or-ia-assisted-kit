@@ -52,7 +52,7 @@ artifact and its extracted/updated asset are recorded in the registry.
 | P6 | **MILP implementation** | Executable model (code) realizing the P5 formulation, running on the generated instances | MILP implementation template |
 | P7 | **Method review & transfer** | Per-source digests + a synthesis with 2–4 candidate approaches (each tagged for the MILP and/or heuristic phase) | digest + synthesis agents/skills (theory-paper-digest / theory-synthesize; digest-paper / synthesize-theory) |
 | P8 | **Heuristic design** | Constructive logic + local search / metaheuristic | Heuristic design template |
-| P9 | **Experimentation & comparison** | Runs of each technique over instances; KPIs; exact-vs-heuristic gap; tables/figures | Experiment-runner template + experiment-protocol template |
+| P9 | **Experimentation & comparison** | Runs of each technique over instances; KPIs; exact-vs-heuristic gap; tables/figures | Experiment-runner template + experiment-batch-runner template + experiment-protocol template |
 | P10 | **Reporting & synthesis** | Conclusions report + methodology retrospective | Report template (`templates/report.template.tex`) |
 | P11 | **Scientific paper** *(optional)* | Related-work review + bibliography + a journal-style manuscript draft | paper skeleton template + litreview/write skills & agents |
 
@@ -63,8 +63,12 @@ logged as a decision.
 > **P9 is systematic, not ad hoc.** The experiment harness dual-logs every run
 > (rich per-run JSON + an append-only CSV ledger), gates every solution through
 > the P3 checker, caches the exact baseline, and compares with one fixed gap
-> convention (`(baseline − method)/baseline`, plus absolute Δ). The detail lives
-> in the P9 skill and the experiment-runner + experiment-protocol templates.
+> convention (`(baseline − method)/baseline`, plus absolute Δ). Because every run
+> is persisted immediately, **the ledger is also the progress state**: a long
+> battery is run in resumable, time-boxed batches, and the measured results
+> document is **generated** from the ledger rather than hand-written, so it
+> cannot drift. The detail lives in the P9 skill and the experiment-runner +
+> experiment-batch-runner + experiment-protocol templates.
 
 > **Requirement traceability.** Requirements carry stable `[RQxx]` IDs assigned
 > in P1 (never reused or renumbered). The P3 checker verifies them one-to-one —

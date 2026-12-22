@@ -23,8 +23,8 @@ Delete guidance comments once instantiated. The result must:
 Design contract (keep all of it)
 --------------------------------
   * Solver chosen via `pyo.SolverFactory(<SOLVER>)` — swapping the backend
-    (HiGHS / CBC / Gurobi / CPLEX) must not touch the model build. Record the
-    chosen stack as a methodology decision.
+    (HiGHS / CBC / Gurobi / CPLEX / a remote service) must not touch the model
+    build. Record the chosen stack as a methodology decision.
   * `build_model(instance, ...)` returns a `ConcreteModel` and NOTHING ELSE
     (no solve) so the model can be inspected, reused, or exported (`.lp`/`.mps`).
   * Preprocessing (deriving index sets, bounds, horizons, candidate entities
@@ -32,12 +32,36 @@ Design contract (keep all of it)
     (`m._prep`) so `solve_instance` can extract without recomputing.
   * Determinism: given the same instance and solver seed the run is reproducible.
 
+Several backends, ONE formulation (OPTIONAL but recommended)
+------------------------------------------------------------
+A problem often gets a second backend (a different MILP solver, or a remote /
+heuristic service) for the SAME formulation. Model it as a `solver=` argument
+dispatched in ONE helper (`_run_solver`), never as a second module:
+  * the build and the solution-extraction code stay shared — any divergence
+    between backends would otherwise silently become a different experiment;
+  * knobs are mapped per backend (option KEYS differ) and knobs that do not
+    APPLY are simply not passed (e.g. a MIP-gap target is meaningless to a
+    backend with no dual bound) — document that in the dispatch helper;
+  * an EXACT backend proves optimality and yields a dual bound; a HEURISTIC
+    backend does not, so for it "time limit reached with an incumbent" is the
+    NORMAL successful outcome, not a failure. Say so where the status is read,
+    and keep the P9 comparison like-for-like (same wall-clock budget).
+  * a REMOTE backend (model shipped as a file to a service) adds failure modes
+    the local case has not: no credentials, unreachable host, upload size. Keep
+    those out of the model code — probe availability in the P9 harness (see the
+    experiment-runner template) and keep the exported file clean (see the
+    explicit-variable-bounds note in `build_model`).
+
 Dependencies
 ------------
     pip install pyomo            # modeling layer
     # plus a solver backend, e.g. one of:
     #   highspy            (open source; SolverFactory("appsi_highs"))
     #   gurobipy           (commercial; SolverFactory("gurobi_direct"), no CLI needed)
+    #   <remote backend>   (ships the model to a service; configured by env vars
+    #                       / a licence file — NEVER commit credentials. Record
+    #                       the install line + configuration in the code
+    #                       package's requirements.txt.)
 """
 
 from __future__ import annotations
@@ -109,7 +133,22 @@ def build_model(instance: dict, <horizon>: int | None = None) -> pyo.ConcreteMod
     # --- variables (lowercase in the .tex) --------------------------------
     # One Var per formulation symbol; match domains (Binary / NonNegativeIntegers
     # / NonNegativeReals) to the variable-domain block of the formulation.
-    m.<var1> = pyo.Var(m.<SET_AB>, domain=pyo.NonNegativeIntegers)   # e.g. x[b,s]
+    #
+    # GIVE EVERY UNBOUNDED INTEGER/CONTINUOUS VAR AN EXPLICIT, *VALID* UPPER
+    # BOUND — one already IMPLIED by the constraints (a demand quantity, a
+    # capacity, a horizon length), so the optimum is provably unchanged. Two
+    # payoffs: it tightens the LP relaxation, and it keeps an exported `.mps`
+    # free of "infinite" integer bounds (written as 1e20-style sentinels), which
+    # some MPS readers — notably remote backends that receive the model as a
+    # file — reject outright. Derive the bound in `_prepare` / a small
+    # `bounds=` rule, and say in a comment WHICH constraint implies it.
+    # If the bound is not provably valid, it is a heuristic restriction: do NOT
+    # add it here — it would silently change what "optimal" means.
+    def _<var1>_bounds(m, *idx):
+        return (0, <implied_upper_bound_expression>)   # implied by <eq:family>
+
+    m.<var1> = pyo.Var(m.<SET_AB>, domain=pyo.NonNegativeIntegers,
+                       bounds=_<var1>_bounds)          # e.g. x[b,s]
     m.<var2> = pyo.Var(m.<SET_A>, domain=pyo.Binary)                 # e.g. y[b]
     # ... one per symbol: g, w, h, n, delta, ...
 
@@ -131,8 +170,21 @@ def build_model(instance: dict, <horizon>: int | None = None) -> pyo.ConcreteMod
         return <linear_relation>
     m.<family2> = pyo.Constraint(<index_set>, rule=<family2>_rule)
 
-    # Symmetry-breaking / valid inequalities are legitimate additions here even
-    # if absent from the pure formulation; note them as implementation choices.
+    # Symmetry-breaking / valid inequalities / implied variable bounds are
+    # legitimate additions here even if absent from the pure formulation; note
+    # them as implementation choices and decide EXPLICITLY whether the P5 `.tex`
+    # should state them too. DEFAULT ANSWER FOR IMPLIED VARIABLE BOUNDS: yes,
+    # put them in the P5 variable-domain block as well — especially when the
+    # model is handed to a backend AS A FILE (MPS/LP export), because then the
+    # bound is not a private optimization but part of what makes the exported
+    # model acceptable, and a reader of the formulation cannot otherwise tell
+    # why the code bounds a variable the `.tex` leaves free. A bound that is
+    # provably implied costs the formulation nothing (the optimum is unchanged;
+    # sometimes the bound was already implied by a constraint that is written
+    # down, so stating it adds no restriction at all). A purely computational
+    # tightening (cut pools, solver-specific symmetry breaking) may stay here.
+    # Either way, record the choice — an unrecorded code-only tightening is
+    # drift between the P5 and P6 layers.
 
     return m
 
@@ -140,6 +192,48 @@ def build_model(instance: dict, <horizon>: int | None = None) -> pyo.ConcreteMod
 # ---------------------------------------------------------------------
 # Solve + extract to the P3 solution.json shape.
 # ---------------------------------------------------------------------
+# Termination conditions that NEVER come with a solution to extract.
+_NO_SOLUTION = {
+    "infeasible", "infeasibleOrUnbounded", "unbounded", "noSolution",
+    "error", "userInterrupt",
+}
+
+
+def _run_solver(m: pyo.ConcreteModel, solver: str, time_limit: float,
+                mip_gap: float, tee: bool):
+    """Dispatch to the chosen backend; return Pyomo's SolverResults.
+
+    ONE place where backends differ — the build above and the extraction below
+    are shared, so every backend solves exactly the same formulation. With a
+    single backend this collapses to the two-option body of the first branch.
+    Option KEYS are backend-specific; a knob that does not APPLY to a backend
+    is not passed (and say why).
+    """
+    if solver == "<SOLVER_A>":                     # e.g. "gurobi" (exact)
+        opt = pyo.SolverFactory("<SOLVER_A_FACTORY>")   # e.g. "gurobi_direct"
+        opt.options["<TIME_LIMIT_OPT>"] = time_limit    # e.g. "TimeLimit"
+        opt.options["<MIP_GAP_OPT>"] = mip_gap          # e.g. "MIPGap"
+        return opt.solve(m, tee=tee)
+    if solver == "<SOLVER_B>":                     # OPTIONAL second backend
+        # <PLACEHOLDER: any plugin registration import, e.g.
+        #   import <backend>.pyomo  # noqa: F401  registers SolverFactory(...)>
+        # `mip_gap` is deliberately NOT passed when the backend has no dual
+        # bound (a heuristic backend cannot act on a gap target).
+        return pyo.SolverFactory("<SOLVER_B_FACTORY>").solve(
+            m, timelimit=time_limit, tee=tee)
+    raise ValueError(f"unknown solver {solver!r}")
+
+
+def _solution_loaded(m: pyo.ConcreteModel) -> bool:
+    """True when the backend actually wrote values into the model's variables.
+
+    A heuristic (or a time-limited exact) backend can stop WITHOUT any
+    incumbent; the variables are then still `None` and extraction would raise.
+    Probe one variable that is always present in any solution.
+    """
+    return all(m.<var2>[i].value is not None for i in m.<SET_A>)
+
+
 def solve_instance(
     instance: dict,
     <horizon>: int | None = None,
@@ -149,11 +243,19 @@ def solve_instance(
     tee: bool = False,
 ) -> dict:
     m = build_model(instance, <horizon>=<horizon>)
-    opt = pyo.SolverFactory(solver)
-    # Option KEYS are solver-specific; map the two portable knobs per backend.
-    opt.options["<TIME_LIMIT_OPT>"] = time_limit   # e.g. "TimeLimit" / "time_limit"
-    opt.options["<MIP_GAP_OPT>"] = mip_gap         # e.g. "MIPGap"    / "mip_rel_gap"
-    res = opt.solve(m, tee=tee)
+    res = _run_solver(m, solver, time_limit, mip_gap, tee)
+    status = str(res.solver.termination_condition)
+
+    # NO-INCUMBENT GUARD — return an EMPTY solution with `objective: None`
+    # instead of raising on None-valued variables, so a P9 battery logs the run
+    # as infeasible/empty and carries on rather than aborting.
+    if status in _NO_SOLUTION or not _solution_loaded(m):
+        return {
+            # ... one empty block per solution-schema decision block ...
+            "<solution_block_1>": [],
+            "objective": None,
+            "_solver_status": status,
+        }
 
     p = m._prep
 
@@ -170,19 +272,22 @@ def solve_instance(
         "<solution_block_1>": <block1>,
         # ... one key per solution-schema decision block ...
         "objective": <objective_value_from_solution>,
-        "_solver_status": str(res.solver.termination_condition),
+        "_solver_status": status,
     }
 
 
 # ---------------------------------------------------------------------
 # Demo: generate a tiny instance, solve, verify with the P3 checker.
 # Run with:  python -m <problem>_model.<module>
+#            python -m <problem>_model.<module> --solver <SOLVER_B>
+#                                               --time-limit SECONDS --tee
 # ---------------------------------------------------------------------
-def _demo() -> int:
+def _demo(solver: str = "<SOLVER>", time_limit: float = 60,
+          tee: bool = False) -> int:
     from <problem>_model.instance_generator import generate_instance
 
     instance = generate_instance(<small_args>, seed=<seed>)
-    sol = solve_instance(instance, time_limit=60, tee=False)
+    sol = solve_instance(instance, solver=solver, time_limit=time_limit, tee=tee)
     print("solver:", sol.pop("_solver_status"), "| objective:", sol["objective"])
 
     checks = <Checker>(instance, sol).check()
@@ -192,5 +297,19 @@ def _demo() -> int:
     return 0 if ok else 1
 
 
+# A tiny CLI makes the demo the smoke test for EACH backend (and for the
+# time-limit / log-streaming knobs) without editing the file.
+def _main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Solve a tiny demo instance.")
+    ap.add_argument("--solver", choices=("<SOLVER_A>", "<SOLVER_B>"),
+                    default="<SOLVER>")
+    ap.add_argument("--time-limit", type=float, default=60)
+    ap.add_argument("--tee", action="store_true", help="stream the solver log")
+    a = ap.parse_args(argv)
+    return _demo(solver=a.solver, time_limit=a.time_limit, tee=a.tee)
+
+
 if __name__ == "__main__":
-    raise SystemExit(_demo())
+    raise SystemExit(_main())

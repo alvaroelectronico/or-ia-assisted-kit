@@ -21,6 +21,25 @@
 %   * Every reported solution passed the P3 checker (compliance gate); say so.
 %   * Use ONE fixed gap convention, defined once and reused (match P9).
 %   * Be honest about the benchmark's limits (size, coverage, unclosed runs).
+%   * REWRITE THE REPORT AGAINST THE CURRENT BATTERY, do not append to it. The
+%     report is written once per battery and drifts as soon as the battery is
+%     extended or re-run: a table from a superseded battery (different budget,
+%     different benchmark, different instance names, a method since added) is
+%     not "extra evidence", it is a second set of numbers the reader cannot
+%     reconcile. Delete superseded tables and KEEP THEIR DURABLE FINDING IN
+%     PROSE (e.g. "an earlier uncapped battery saw one run spike to <X>, which
+%     is what motivated <the budget>"). Cross-check every table against the
+%     GENERATED P9 results document, which is the authority for the numbers.
+%   * A NEGATIVE RESULT IS A DELIVERABLE. A method that loses — or that finds
+%     nothing at all beyond some size — is a finding worth reporting in full,
+%     not an embarrassment to omit: it converts an open possibility ("<a
+%     different solver / a different approach> would close the gap at scale")
+%     into a tested and rejected hypothesis. Report it with the same care as a
+%     win: where it works, where it stops, by how much it loses, and a clearly
+%     labelled DIAGNOSIS (a hypothesis about the cause, flagged as diagnosis,
+%     not measurement). Note that such a test is cheap exactly when the loser
+%     enters through an existing shared interface (a backend of the same
+%     formulation, a method in the same harness) rather than as a new pipeline.
 % =====================================================================
 
 % =====================================================================
@@ -173,6 +192,20 @@ solutions checker-valid; runtime envelope>
 %        strictly positive gap, say the margin was not demonstrated (not that the
 %        method cannot win).
 %  (iii) any determinism/variance limits (single seed per method, RNG, etc.).
+%   (iv) NO BASELINE OF ANY KIND beyond some size — if every reference method is
+%        size-guarded off or returns nothing above a threshold, say plainly that
+%        above it quality is INFERRED (e.g. from the smooth growth of the
+%        objective), not measured, and name this as an open weakness rather than
+%        burying it. Pair it with a recommended next step that would close it.
+%    (v) WALL-CLOCK IS NOT SOLVER TIME — if the recorded runtimes include model
+%        build, export, upload or other overhead, state that they are a
+%        cost-to-answer and must not be read as solver benchmarks.
+%   (vi) WINS AGAINST AN UNPROVEN INCUMBENT — a method beating a reference that
+%        never proved optimality has beaten an incumbent, not an optimum; say so
+%        where such a win is reported.
+% Also state, where applicable, what the battery RULED OUT (see the negative-
+% result principle in the header): which hypothesis is now tested and rejected,
+% on what evidence, and what it cost to find out.
 <DISCUSSION: interpretation of the comparison, followed by the honest caveats
 that bound what these results do and do not establish>
 
@@ -181,6 +214,12 @@ that bound what these results do and do not establish>
 % evidence above. Then give the concrete recommended NEXT step(s) (e.g. a scaling
 % study on larger instances where the exact method no longer baselines,
 % parameter sweeps, multi-seed variance).
+% Say what NOT to pursue as explicitly as what to adopt: name each method the
+% evidence rules out for this problem, on what evidence, and whether it is being
+% removed or merely left wired in at no cost (it may suit a different model).
+% Also distinguish the method to OPERATE with from a method kept as an ORACLE
+% (a reference that certifies the others on small instances but is not a
+% production solver).
 <CONCLUSIONS: recommended method(s) and why, plus the concrete next step(s)>
 
 \section{Methodology retrospective}
@@ -190,6 +229,12 @@ that bound what these results do and do not establish>
 %     pipeline, the P3 checker reused as a compliance gate across phases, the
 %     systematic experiment harness, the P7 method review that surfaced the
 %     chosen heuristic).
+%   * Lessons from the final battery: the methodology PROPERTIES the battery
+%     proved or disproved (e.g. resumability — whether the study survived stops,
+%     host shutdowns or an outage without manual bookkeeping; whether generated
+%     documents stayed in step with the data while hand-written ones drifted;
+%     whether methods being compared were really held to identical conditions).
+%     State for each whether it has been folded back into the template layer.
 %   * To improve: concrete, actionable gaps observed while running the case
 %     (benchmark growth, storing instances as files, template generalizations a
 %     second problem would need, etc.). Feed these back as decision-log candidates.
